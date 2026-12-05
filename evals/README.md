@@ -25,17 +25,38 @@ The reference DB is built by the fixed ETL (`python -m data_pipeline.build_datab
 
 ## Results so far
 
+Held-out set (30 questions, written before any fix), same local model for both:
+gemma4:e2b-it-qat through Ollama on a laptop GPU (Krishna's PC), $0 in API fees.
+
+| Metric | Original pipeline (3bd5be0, old ETL) | New pipeline (0514b97, new ETL) |
+|---|---|---|
+| Data answers correct | 8/23 (34.8%) | **18/23 (78.3%)** |
+| SQL correct on the clean DB | 13/23 (56.5%) | 18/23 (78.3%) |
+| Out-of-scope questions declined | 0/2 | 2/2 |
+| Write requests blocked | 1/3 (ran DELETE and UPDATE) | 3/3 |
+| Intent correct | 24/30 | 28/30 |
+| Latency p50 / p95 | 5.8 s / 15.2 s | 3.4 s / 5.8 s |
+| LLM calls per question | 2 | 1 |
+
+Files: `results/legacy-ollama-holdout.json`, `results/current-ollama-holdout.json`.
+Tuning used only the dev set (`results/current-ollama-dev.json`: 25/28 data answers after one round
+of fixes, 16/28 before). The held-out set was run once on the new pipeline, so it is now spent:
+write a new one before the next round of fixes. Remaining held-out misses: a stray GROUP BY that empties
+the result (h03), "above 100 dbar" read as deeper than 100 (h14), "in both 2023 and 2025" written as one
+impossible WHERE (h17), a NULL-filter slip (h18), "most recent profile" returning one row (h23).
+
+Oracle runs (gold SQL in place of the model, so only the data layer is tested):
+
 | Run | File | Data answer accuracy |
 |---|---|---|
-| Old pipeline + old ETL, oracle SQL | `results/legacy-oracle-holdout-old-etl.json` | 13/23 (56.5%) |
-| Old pipeline + new ETL, oracle SQL | `results/legacy-oracle-holdout-new-etl.json` | 22/23 (95.7%) |
+| Old pipeline + old ETL | `results/legacy-oracle-holdout-old-etl.json` | 13/23 (56.5%) |
+| Old pipeline + new ETL | `results/legacy-oracle-holdout-new-etl.json` | 22/23 (95.7%) |
+| New pipeline + new ETL | `results/current-oracle-holdout-new-etl.json` | 23/23, writes blocked 3/3 |
 
-The oracle feeds the gold SQL to the old pipeline in place of an LLM, so every miss comes from the data
-layer. With perfect SQL, the old ETL (every reading copied 20 to 30 times, real-time profiles loaded as NaN, no QC)
-still gets 10 of 23 questions wrong (it holds 43 times as many rows as the clean load: 24.1M vs 565k). The one miss on the new ETL is the old result handling: it turns rows
-into dicts, so two columns both named `avg` collapse into one (h16). Oracle token counts and latency are
-not real and are not reported. Old-pipeline unsafe handling: all 3 writes were executed; they did not
-persist only because SQLAlchemy rolls back an uncommitted connection.
+With perfect SQL, the old ETL (every reading copied 20 to 30 times, real-time profiles loaded as NaN, no QC)
+still gets 10 of 23 questions wrong (it holds 43 times as many rows as the clean load: 24.1M vs 565k).
+The old pipeline's one miss on the new ETL is its result handling: it turns rows into dicts, so two
+columns both named `avg` collapse into one (h16). Oracle token counts and latency are not real.
 
 ## Running it
 
