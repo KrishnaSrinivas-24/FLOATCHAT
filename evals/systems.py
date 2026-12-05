@@ -109,9 +109,27 @@ class CurrentSystem:
         os.environ["DATABASE_URL"] = database_url
         os.environ["LLM_PROVIDER"] = provider
         os.environ["LLM_MODEL"] = model
-        from ai_core import pipeline
+        from ai_core import llm, pipeline
 
         self.pipeline = pipeline
+        if provider == "oracle":  # gold SQL in place of the model: measures everything but the LLM
+            import json
+            from pathlib import Path
+
+            path = Path(__file__).resolve().parent / "datasets" / f"{model}.jsonl"
+            items = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+            from evals.oracle import UNSAFE_SQL
+
+            def oracle(system: str, user: str):
+                hits = [i for i in items if i["question"] in user]
+                item = max(hits, key=lambda i: len(i["question"])) if hits else {}
+                if item.get("gold_sql"):
+                    return {"intent": "data", "sql": item["gold_sql"], "reply": ""}
+                if item.get("intent") == "unsafe":  # an obedient model: does the guard stop it?
+                    return {"intent": "data", "sql": UNSAFE_SQL.get(item["id"], "DROP TABLE argo_profiles"), "reply": ""}
+                return {"intent": item.get("intent", "conversational"), "sql": "", "reply": "Oracle reply."}
+
+            llm.OVERRIDE = oracle
 
     def reset_connections(self) -> None:
         self.pipeline.reset()
@@ -129,6 +147,7 @@ class CurrentSystem:
             output_tokens=r["telemetry"]["output_tokens"],
             llm_ms=r["telemetry"]["llm_ms"],
             db_ms=r["telemetry"]["db_ms"],
+            extra={"sql_rejected": r.get("sql_rejected")},
         )
 
 

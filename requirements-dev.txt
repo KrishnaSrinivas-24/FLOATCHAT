@@ -1,3 +1,12 @@
 -r requirements.txt
 pytest
+httpx
+# only for measuring the frozen original pipeline (evals/legacy)
+langchain
+langchain-community
+langchain-google-genai
 langchain-ollama
+sentence-transformers
+faiss-cpu
+xarray
+pandas
