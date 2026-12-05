@@ -118,7 +118,7 @@ class CurrentSystem:
 
             path = Path(__file__).resolve().parent / "datasets" / f"{model}.jsonl"
             items = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-            from evals.oracle import UNSAFE_SQL
+            from evals.unsafe_sql import UNSAFE_SQL
 
             def oracle(system: str, user: str):
                 hits = [i for i in items if i["question"] in user]
