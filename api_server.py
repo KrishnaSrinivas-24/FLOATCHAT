@@ -54,6 +54,7 @@ def ask(request: QueryRequest) -> Dict[str, Any]:
     return {
         "intent": r["intent"],
         "sql_query": r["sql"],
+        "sql_rejected": r.get("sql_rejected"),
         "result_data": rows if rows is not None else r["text"],
         "columns": r["columns"],
         "text": r["text"],

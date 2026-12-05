@@ -3,9 +3,13 @@
 Ask questions about ARGO ocean float data in plain English. FloatChat turns the question into one
 read-only PostgreSQL query, runs it, and answers with the rows and the SQL it used.
 
-Built for Smart India Hackathon as a team project, then rebuilt in December 2026 around a measured
-eval harness. Every number below comes from a result file in [`evals/results/`](evals/results/)
+Built as a team project for Smart India Hackathon 2025 (cleared the college round and submitted on
+the SIH portal), then rebuilt in December 2026 around a measured eval harness. Every number below comes from a result file in [`evals/results/`](evals/results/)
 that `python -m evals.run` reproduces.
+
+Original team: Keshav and Uma (ETL), Krishna Srinivas and Yashwanth (backend), Sannidhi and Venkat
+(frontend, later Yashwanth and Krishna). Krishna rebuilt it in December 2026
+(new ETL, pipeline, eval harness, UI), pairing with Claude Code.
 
 ## Results
 
