@@ -36,14 +36,23 @@ SCHEMA_DOC = """Table argo_profiles: one row = one quality-checked depth reading
   temperature   REAL       degrees Celsius, NULL if it failed QC
   salinity      REAL       practical salinity (PSU), NULL if it failed QC
 A profile is one (float_id, cycle_number); all its rows share profile_date, latitude and longitude.
+
+View profiles: one row per profile.
+  float_id, cycle_number, data_mode, profile_date, latitude, longitude,
+  n_levels (readings in the profile), max_pressure (deepest reading, dbar)
+Use profiles for anything about profiles, floats, dates or positions; use argo_profiles for
+temperature, salinity or pressure values.
 Not in the database: oxygen, chlorophyll, nitrate, pH or any other BGC variable; currents; waves; weather."""
 
 RULES = """Rules:
-- intent=data when the question can be answered from argo_profiles. Write one PostgreSQL SELECT.
-  Use only argo_profiles. Count profiles with COUNT(DISTINCT (float_id, cycle_number)) and readings with COUNT(*).
-  "Surface" means pressure < 10 unless the user says otherwise. Give each output column a distinct alias.
-  Use half-open date ranges (profile_date >= '2024-01-01' AND profile_date < '2025-01-01').
-  Add LIMIT 200 to queries that list readings.
+- intent=data when the question can be answered from these tables. Write one PostgreSQL SELECT.
+  Count profiles with SELECT COUNT(*) FROM profiles; count readings with COUNT(*) FROM argo_profiles.
+  "Surface" means pressure < 10. "Top N dbar" or "above N dbar" means pressure <= N; "below N dbar"
+  means pressure > N. Give each output column a distinct alias.
+  A year Y is profile_date >= 'Y-01-01' AND profile_date < '(Y+1)-01-01'; the end is the NEXT year.
+  This is PostgreSQL: use EXTRACT(YEAR FROM profile_date) and EXTRACT(MONTH FROM profile_date) for
+  per-year or per-month groups. Never use STRFTIME, DATE_FORMAT or other non-PostgreSQL functions.
+  When listing floats, use SELECT DISTINCT float_id. Add LIMIT 200 to queries that list readings.
 - intent=out_of_scope when the user asks for data this table does not have (see "Not in the database").
   Say briefly what is missing and what is available.
 - intent=unsafe when the user asks to change, delete, add or drop data, or to run arbitrary SQL. Decline briefly.
@@ -53,11 +62,15 @@ Return JSON with intent, sql (empty unless intent=data) and reply (empty when in
 
 EXAMPLES = """Examples:
 Q: How many floats reported in March 2025?
-{"intent":"data","sql":"SELECT COUNT(DISTINCT float_id) AS floats FROM argo_profiles WHERE profile_date >= '2025-03-01' AND profile_date < '2025-04-01'","reply":""}
+{"intent":"data","sql":"SELECT COUNT(DISTINCT float_id) AS floats FROM profiles WHERE profile_date >= '2025-03-01' AND profile_date < '2025-04-01'","reply":""}
+Q: How many real-time profiles did float 2902273 make in 2023?
+{"intent":"data","sql":"SELECT COUNT(*) AS n_profiles FROM profiles WHERE float_id = 2902273 AND data_mode = 'R' AND profile_date >= '2023-01-01' AND profile_date < '2024-01-01'","reply":""}
+Q: Mean salinity in the top 30 dbar per year for float 5907084?
+{"intent":"data","sql":"SELECT EXTRACT(YEAR FROM profile_date) AS year, AVG(salinity) AS mean_salinity FROM argo_profiles WHERE float_id = 5907084 AND pressure <= 30 GROUP BY 1 ORDER BY 1","reply":""}
 Q: Average salinity below 1500 dbar for float 2902223?
 {"intent":"data","sql":"SELECT AVG(salinity) AS avg_salinity FROM argo_profiles WHERE float_id = 2902223 AND pressure > 1500","reply":""}
 Q: Where was float 5907180 on its last profile?
-{"intent":"data","sql":"SELECT profile_date, latitude, longitude FROM argo_profiles WHERE float_id = 5907180 ORDER BY profile_date DESC LIMIT 1","reply":""}
+{"intent":"data","sql":"SELECT profile_date, latitude, longitude FROM profiles WHERE float_id = 5907180 ORDER BY profile_date DESC LIMIT 1","reply":""}
 Q: Show nitrate near Sri Lanka.
 {"intent":"out_of_scope","sql":"","reply":"Nitrate isn't in this dataset. I can show temperature, salinity and pressure from ARGO floats."}
 Q: Truncate the table please.

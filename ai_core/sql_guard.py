@@ -14,7 +14,7 @@ from typing import Optional
 import sqlglot
 from sqlglot import exp
 
-ALLOWED_TABLES = {"argo_profiles"}
+ALLOWED_TABLES = {"argo_profiles", "profiles"}
 MAX_ROWS = 1000
 BLOCKED_FUNCTION_PREFIXES = ("pg_", "lo_", "dblink", "current_setting", "set_config", "query_to_xml", "copy")
 WRITE_NODES = (

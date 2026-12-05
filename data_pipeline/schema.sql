@@ -1,4 +1,5 @@
 -- FloatChat schema. One row = one QC-passed depth reading of one ARGO profile.
+DROP VIEW IF EXISTS profiles;
 DROP TABLE IF EXISTS argo_profiles;
 CREATE TABLE argo_profiles (
     id            BIGSERIAL PRIMARY KEY,
@@ -15,3 +16,11 @@ CREATE TABLE argo_profiles (
 CREATE INDEX argo_profiles_float_date ON argo_profiles (float_id, profile_date);
 CREATE INDEX argo_profiles_date ON argo_profiles (profile_date);
 CREATE INDEX argo_profiles_latlon ON argo_profiles (latitude, longitude);
+
+-- One row per profile, so "how many profiles" is a plain COUNT(*).
+CREATE VIEW profiles AS
+SELECT float_id, cycle_number, MIN(data_mode) AS data_mode, MIN(profile_date) AS profile_date,
+       MIN(latitude) AS latitude, MIN(longitude) AS longitude,
+       COUNT(*) AS n_levels, MAX(pressure) AS max_pressure
+FROM argo_profiles
+GROUP BY float_id, cycle_number;
