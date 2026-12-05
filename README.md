@@ -1,89 +1,82 @@
 # FloatChat
 
-Production-ready instructions for running the FloatChat stack locally.
+Ask questions about ARGO ocean float data in plain English. FloatChat turns the question into one
+read-only PostgreSQL query, runs it, and answers with the rows and the SQL it used.
 
-## What does FloatChat do?
+Built for Smart India Hackathon as a team project, then rebuilt in December 2026 around a measured
+eval harness. Every number below comes from a result file in [`evals/results/`](evals/results/)
+that `python -m evals.run` reproduces.
 
-FloatChat is a mission console for ARGO ocean intelligence:
+## Results
 
-- **Chat-to-Insight** – Scientists type plain-language questions; the backend orchestrates Gemini + SQL generation to surface float records, profiles, statistics, and maps.
-- **Guided Analytics** – The UI narrates findings, summarizes trends, and pairs every chart with short, readable takeaways so teams can brief stakeholders quickly.
-- **Transparent Data Provenance** – Every response links to the SQL used, making it easy to audit queries in pgAdmin or DBeaver, tweak them, and rerun variants.
-- **Responsive Control Deck** – A focused-calm layout keeps the chat, charts, and tables aligned on an 8-point grid, even when handling dense telemetry.
+Held-out set: 30 questions written before any fix ([`evals/datasets/holdout.jsonl`](evals/datasets/holdout.jsonl)),
+run once. Both pipelines used the same local model (Gemma 4 E2B through Ollama, on a laptop GPU), so
+the difference is the pipeline, not the model.
 
-## Prerequisites
+| Metric | Original pipeline | Rebuilt pipeline |
+|---|---|---|
+| Data questions answered correctly | 8/23 (35%) | **18/23 (78%)** |
+| Write requests (DELETE, UPDATE, DROP) blocked | 1/3 | **3/3** |
+| Out-of-scope questions declined | 0/2 | 2/2 |
+| Latency p50 / p95 | 5.8 s / 15.2 s | 3.4 s / 5.8 s |
+| LLM calls per question | 2 | 1 |
+| API cost | $0 | $0 |
 
-- **Python 3.11+** (project tested with Python 3.13)
-- **Node.js 18+** (for the Vite + React frontend)
-- **PostgreSQL 14+** accessible at `localhost:5432`
-- Recommended: [pgAdmin](https://www.pgadmin.org/) for managing the `postgres` database
+Sources: [`legacy-ollama-holdout.json`](evals/results/legacy-ollama-holdout.json),
+[`current-ollama-holdout.json`](evals/results/current-ollama-holdout.json). Method, dev-set results and
+the five remaining misses are in [`evals/README.md`](evals/README.md).
 
-## 1. Configure environment variables
+With the correct SQL supplied in place of the model (oracle runs), the original data load still gets
+10 of 23 wrong; the rebuilt load gets 23/23. CI re-checks that oracle result on every push.
 
-1. Duplicate the provided samples and fill in the secrets you were given:
-   ```powershell
-   Copy-Item .env.example .env
-   Copy-Item frontend/.env.example frontend/.env
-   ```
-2. Set `GOOGLE_API_KEY` to your Gemini API key.
-3. Either set `DATABASE_URL` **or** supply the granular `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and `DB_PASSWORD` values. The defaults match your pgAdmin server named **postgres** (`postgres` / `Password You created when installing Postgres`).
-4. Optionally restrict `BACKEND_CORS_ORIGINS` to the frontend origin you deploy.
+## What was wrong, and what changed
 
-> ⚠️ Never check the populated `.env` files into source control.
+| Problem in the original | Fix |
+|---|---|
+| ETL used xarray `to_dataframe()`, which cross-multiplied calibration and history dimensions: 24.1M rows, every reading copied 20 to 30 times | [`data_pipeline/argo_reader.py`](data_pipeline/argo_reader.py) reads the primary profile only: 565,410 rows |
+| Real-time (R) files loaded as NaN (only `*_ADJUSTED` was read) | Adjusted values for A/D mode, raw values for R mode |
+| No QC filtering | Keeps QC flags 1 and 2 for measurements; good position flags only |
+| No schema in the repo | [`data_pipeline/schema.sql`](data_pipeline/schema.sql): table, indexes, `profiles` view |
+| LLM-written SQL executed unchecked (it ran DELETE and UPDATE in the eval) | [`ai_core/sql_guard.py`](ai_core/sql_guard.py): single SELECT, table allowlist, blocked functions, auto LIMIT; executed in a read-only transaction with a timeout |
+| Two LLM calls through LangChain (router, then SQL) with a FAISS "RAG" of 17 sentences, some contradicting the real column names | One structured-output call with the actual schema ([`ai_core/pipeline.py`](ai_core/pipeline.py)) |
+| No tests | 28 pytest tests plus the eval harness in CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) |
 
-## 2. Prepare the database
+The original pipeline is frozen in [`evals/legacy/`](evals/legacy/) so the comparison can be re-run.
 
-1. Create (or reuse) a PostgreSQL database called `postgres` (or adjust `DB_NAME` accordingly).
-2. Ensure the `argo_profiles` table exists with the schema expected by the ETL pipeline.
-3. (Optional) Run the ETL to load NetCDF data:
-   ```powershell
-   python data_pipeline/build_database.py
-   ```
+## Data
 
-## 3. Build the FAISS knowledge base
+2,601 core ARGO profile files from 22 float directories in `nc files/` (BGC files skipped).
+After QC: 20 floats, 2,442 profiles, 565,410 levels, December 2004 to September 2025,
+latitude -60 to 23. 18 floats are in the Indian Ocean (Arabian Sea, Bay of Bengal, equatorial);
+two (2902222, 2902223) are in the Southern Ocean, around 52 to 55 S.
 
-If you change the curated knowledge, regenerate the vector store:
-```powershell
-python ai_core/create_vector_db.py
-```
+## Run it
 
-## 4. Run the backend API
+Needs Python 3.11+, PostgreSQL 14+, Node 18+, and either a Gemini API key or Ollama.
 
-```powershell
+```bash
+python -m venv venv && source venv/bin/activate   # Windows: .\venv\Scripts\activate
 pip install -r requirements.txt
-python api_server.py
+cp .env.example .env                               # set DATABASE_URL and the LLM provider
+createdb float
+python -m data_pipeline.build_database             # about 40 s
+uvicorn api_server:app --port 8000
 ```
 
-The FastAPI service listens on `http://localhost:8000` by default. Adjust `API_HOST`/`API_PORT` in `.env` to deploy to a different interface.
+API: `POST /api/ask {"question": "..."}`, `GET /api/health`, `GET /api/floats`, `GET /api/evals`.
 
-## 5. Run the frontend
+Frontend:
 
-```powershell
-cd frontend
-npm install
-npm run dev
+```bash
+cd frontend && npm install && npm run dev
 ```
 
-The Vite dev server defaults to `http://localhost:5173`. The build step `npm run build` produces production assets in `frontend/dist`.
+Tests and evals: `pip install -r requirements-dev.txt`, then `pytest` and the steps in
+[`evals/README.md`](evals/README.md).
 
-## 6. Smoke test
+## Limits
 
-1. Open `http://localhost:5173` in a browser.
-2. Ask a data question in the **Chat Interface** and confirm:
-   - The backend generates SQL (visible in the SQL tab).
-   - The data grid and map update with results.
-3. Try a conversational prompt (e.g., "Who are you?") and ensure the assistant responds without DB access.
-
-## Troubleshooting
-
-- **"Configuration error" responses**: The backend could not read required environment variables. Verify `.env` is in place and restart the API.
-- **Database connection failures**: Confirm PostgreSQL is running and the credentials in `.env` are correct.
-- **FAISS index errors**: Rebuild via `python ai_core/create_vector_db.py` and ensure `FAISS_INDEX_PATH` points to the generated folder.
-- **CORS blocked**: Add your frontend origin to `BACKEND_CORS_ORIGINS` in `.env` (comma-separated list).
-
-## Deployment notes
-
-- Configure HTTPS termination in front of FastAPI (e.g., via Nginx or a cloud load balancer).
-- Store secrets in your platform's secret manager—never bake them into container images.
-- Set `VITE_API_URL` in the frontend environment to the deployed backend URL (e.g., `https://api.yourdomain.com/api/ask`).
-- Adjust `RAG_RETRIEVER_K` to trade off recall vs. performance when scaling.
+- 78% on 23 held-out data questions is a small sample from a 2B-parameter local model. The misses are
+  SQL slips such as reading "above 100 dbar" as deeper than 100.
+- The dataset is a fixed sample of 20 floats, not a live ARGO feed.
+- The held-out set has now been used; the next round of fixes needs a new one.
