@@ -1,60 +1,99 @@
-# This script creates a FastAPI server to expose our AI pipeline to the web.
-# This is the "engine" that our frontend will talk to.
+"""FloatChat API: natural-language questions over ARGO float data in PostgreSQL."""
 
+from __future__ import annotations
+
+import json
 import os
+from datetime import date, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, Dict, List
 
+import uvicorn
 from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-import uvicorn
+from pydantic import BaseModel, Field
 
-# We import the brain of our application from the ai_core module
-from ai_core.main_agent import run_ai_pipeline
-
-# Load backend environment variables once at startup.
 load_dotenv()
 
-# Create the FastAPI app instance
-app = FastAPI(
-    title="FloatChat AI Core",
-    description="API for the RAG-based Text-to-SQL pipeline for ARGO data.",
-    version="1.0.0"
-)
+from ai_core import db, pipeline  # noqa: E402  (needs .env loaded first)
 
-# --- CORS Middleware ---
-# This is a critical security step. It allows your frontend application (running on a different port)
-# to make requests to this backend server.
-cors_origins_env = os.getenv("BACKEND_CORS_ORIGINS", "*")
-parsed_origins = [origin.strip() for origin in cors_origins_env.split(",") if origin.strip()]
-allow_all_origins = "*" in parsed_origins
+app = FastAPI(title="FloatChat API", version="2.0.0")
 
+origins = [o.strip() for o in os.getenv("BACKEND_CORS_ORIGINS", "http://localhost:5173").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"] if allow_all_origins else parsed_origins,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
 )
 
-# --- Pydantic Models for a clear API contract ---
+RESULTS_DIR = Path(__file__).resolve().parent / "evals" / "results"
+
+
+def _json_value(value: Any) -> Any:
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    return value
+
+
 class QueryRequest(BaseModel):
-    question: str
+    question: str = Field(..., min_length=1, max_length=500)
 
-# --- API Endpoint ---
+
 @app.post("/api/ask")
-async def ask_question(request: QueryRequest):
-    """
-    This is the main endpoint for the application. It receives a question,
-    runs it through the AI pipeline, and returns the result.
-    """
-    print(f"Received question via API: {request.question}")
-    response_payload = run_ai_pipeline(request.question)
-    return response_payload
+def ask(request: QueryRequest) -> Dict[str, Any]:
+    r = pipeline.answer(request.question)
+    rows: Any = None
+    if r["rows"] is not None:
+        rows = [{c: _json_value(v) for c, v in zip(r["columns"], row)} for row in r["rows"]]
+    return {
+        "intent": r["intent"],
+        "sql_query": r["sql"],
+        "sql_rejected": r.get("sql_rejected"),
+        "result_data": rows if rows is not None else r["text"],
+        "columns": r["columns"],
+        "text": r["text"],
+        "error": r["error"],
+        "telemetry": r["telemetry"],
+    }
 
-# --- Run the server ---
-# This block allows you to run the server directly for testing.
+
+@app.get("/api/health")
+def health() -> Dict[str, Any]:
+    return pipeline.health()
+
+
+@app.get("/api/floats")
+def floats() -> List[Dict[str, Any]]:
+    """Latest position and profile count of every float in the database."""
+    _, rows, _ = db.run_select(
+        "SELECT DISTINCT ON (float_id) float_id, profile_date, latitude, longitude, "
+        "COUNT(*) OVER (PARTITION BY float_id) AS readings FROM argo_profiles ORDER BY float_id, profile_date DESC"
+    )
+    _, counts, _ = db.run_select(
+        "SELECT float_id, COUNT(DISTINCT cycle_number) FROM argo_profiles GROUP BY float_id"
+    )
+    profiles = dict(counts)
+    return [
+        {"float_id": f, "last_date": _json_value(d), "lat": lat, "lon": lon, "profiles": profiles.get(f), "readings": n}
+        for f, d, lat, lon, n in rows
+    ]
+
+
+@app.get("/api/evals")
+def evals() -> List[Dict[str, Any]]:
+    """Summaries of the committed eval results (the only numbers the UI may show)."""
+    out = []
+    for path in sorted(RESULTS_DIR.glob("*.json")):
+        report = json.loads(path.read_text())
+        out.append({k: report.get(k) for k in ("system", "provider", "model", "dataset", "label", "commit", "started_utc", "summary")} | {"file": f"evals/results/{path.name}"})
+    return out
+
+
 if __name__ == "__main__":
-    api_host = os.getenv("API_HOST", "0.0.0.0")
-    api_port = int(os.getenv("API_PORT", "8000"))
-    uvicorn.run(app, host=api_host, port=api_port)
+    uvicorn.run(app, host=os.getenv("API_HOST", "127.0.0.1"), port=int(os.getenv("API_PORT", "8000")))

@@ -9,14 +9,14 @@ __pycache__/
 # Local secrets file
 .env
 
-# Raw data and large files
-nc files/
+# Raw data and large files (the ARGO NetCDF files in 'nc files/' ARE tracked: the evals need the exact files)
 *.sql
 *.zip
 
-# Vector store index
-ai_core/faiss_index/
 
 # Frontend dependencies
 frontend/node_modules/
 node_modules
+evals/results/history/
+evals/results/*-ci.json
+!data_pipeline/schema.sql

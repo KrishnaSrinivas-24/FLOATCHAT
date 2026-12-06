@@ -1,25 +1,14 @@
-# Data Squad & Core Libraries
-pandas
-xarray
-netCDF4
-SQLAlchemy
-psycopg2-binary
-
-# AI Squad Libraries
-langchain
-langchain-community
-langchain-google-genai
-sentence-transformers
-google-generativeai
-faiss-cpu
-
-# Backend / API
+# API and pipeline
 fastapi
 uvicorn[standard]
 python-dotenv
 pydantic
-certifi
+SQLAlchemy
+psycopg2-binary
+sqlglot
+requests
+google-genai
 
-# Frontend Squad Libraries
-streamlit
-plotly
+# ETL (NetCDF -> PostgreSQL)
+netCDF4
+numpy

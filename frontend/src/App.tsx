@@ -1,447 +1,205 @@
-// This is the main orchestrator for your entire frontend application.
-// It replaces the functionality of the original FloatChatDashboard.tsx.
+import { useEffect, useRef, useState } from "react";
+import { ask, getEvals, getFloats, getHealth, hasFacts } from "./api";
+import type { AskResponse, EvalRun, FloatPos, Health } from "./api";
+import FloatMap from "./components/FloatMap";
+import Result from "./components/Result";
+import Evals from "./components/Evals";
 
-import { useState, useEffect, useMemo, useRef, useCallback } from "react";
-import type { LucideIcon } from "lucide-react";
-import { Compass, CalendarDays, Database, Command } from "lucide-react";
-import ChatInterface from "@/components/ChatInterface";
-import DataVisualization from "@/components/DataVisualization";
-import { ThemeProvider } from "@/components/ThemeProvider";
-import { ThemeToggle } from "@/components/ThemeToggle";
-import { askAI } from "@/services/api";
-import CommandPalette from "@/components/CommandPalette";
-import { Button } from "@/components/ui/button";
-
-export interface AppData {
-  data: Record<string, any>[];
-  sqlQuery: string;
-}
-
-type PersonaMode = "guided" | "expert";
-
-interface DataSynopsis {
-  signature: string;
-  headline: string;
-  highlights: string[];
-  columns: string[];
-  sampleFloat?: string;
-  dateWindow?: { start: string | null; end: string | null };
-}
-
-interface ExpertFilters {
-  focusMetric: "temperature" | "salinity" | "pressure" | "oxygen" | "density";
-  floatId?: string;
-  depthRange?: [number | null, number | null];
-}
-
-const COMPLEXITY_THRESHOLD = 4;
-
-const GUIDED_EXAMPLES = [
-  "Where are the newest floats deployed this month?",
-  "Compare temperature and salinity for float 2902273 at 1000 dbar.",
-  "Summarize oxygen levels for floats in the North Atlantic.",
-  "Explain the recent trends in mixed layer depth near 45°N, 30°W.",
+const EXAMPLES = [
+  "Which floats were in the Bay of Bengal (5 to 22 N, 80 to 95 E) in 2025?",
+  "Show temperature and salinity against pressure for the latest profile of float 2902273",
+  "How many profiles were recorded each year?",
+  "Which float went furthest south?",
+  "Delete all records for float 2902273",
+  "What will the weather be in Chennai tomorrow?",
 ];
 
-const createDataSynopsis = (data: Record<string, any>[]): DataSynopsis | null => {
-  if (!data.length) return null;
+interface Turn { id: number; question: string; res: AskResponse; ms: number }
 
-  const columns = Object.keys(data[0]);
-  const floatIds = Array.from(new Set(data.map((row) => row.float_id).filter(Boolean)));
+const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-  const dateCandidates = [
-    "profile_date",
-    "observation_date",
-    "date",
-    "time",
-  ];
-
-  const parseDate = (value: unknown) => {
-    if (!value) return null;
-    const parsed = new Date(value as string);
-    return Number.isNaN(parsed.getTime()) ? null : parsed;
-  };
-
-  let earliest: Date | null = null;
-  let latest: Date | null = null;
-
-  for (const row of data) {
-    for (const key of dateCandidates) {
-      if (row[key]) {
-        const parsed = parseDate(row[key]);
-        if (!parsed) continue;
-        if (!earliest || parsed < earliest) earliest = parsed;
-        if (!latest || parsed > latest) latest = parsed;
-      }
-    }
-  }
-
-  const headline = `${data.length.toLocaleString()} records across ${floatIds.length || "several"} floats`;
-  const highlights: string[] = [];
-
-  if (floatIds.length) {
-    highlights.push(`Sample float: ${floatIds.slice(0, 1).join(", ")}`);
-  }
-
-  if (earliest || latest) {
-    const format = (date: Date | null) =>
-      date
-        ? date.toLocaleDateString(undefined, {
-            month: "short",
-            day: "numeric",
-            year: "numeric",
-          })
-        : null;
-    highlights.push(
-      `Date window: ${format(earliest) || "n/a"} → ${format(latest) || "n/a"}`,
-    );
-  }
-
-  const numericColumns = columns.filter((column) =>
-    data.some((row) => typeof row[column] === "number" && !Number.isNaN(row[column]))
+function Seal() {
+  return (
+    <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true">
+      <circle cx="16" cy="16" r="13" fill="none" stroke="#d4a84b" strokeOpacity=".55" strokeDasharray="2 4" />
+      <circle cx="16" cy="16" r="9" fill="none" stroke="#d4a84b" strokeWidth="1.2" />
+      <path d="M7 17c3-3 6 3 9 0s6 3 9 0" fill="none" stroke="#d4a84b" strokeWidth="1.2" />
+      <circle cx="16" cy="16" r="2" fill="#8fb59a" />
+    </svg>
   );
+}
 
-  if (numericColumns.length) {
-    highlights.push(`Numeric fields detected: ${numericColumns.slice(0, 3).join(", ")}${
-      numericColumns.length > 3 ? "…" : ""
-    }`);
+export default function App() {
+  const [health, setHealth] = useState<Health | null>(null);
+  const [apiDown, setApiDown] = useState<string | null>(null);
+  const [floats, setFloats] = useState<FloatPos[]>([]);
+  const [runs, setRuns] = useState<EvalRun[] | null>(null);
+  const [evalErr, setEvalErr] = useState<string | null>(null);
+  const [q, setQ] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const [askErr, setAskErr] = useState<string | null>(null);
+  const [active, setActive] = useState<number | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    getHealth().then(setHealth).catch((e) => setApiDown(msg(e)));
+    getFloats().then(setFloats).catch(() => setFloats([]));
+    getEvals().then(setRuns).catch((e) => setEvalErr(msg(e)));
+  }, []);
+
+  const facts = hasFacts(health) ? health.facts : null;
+  const heldOut = runs?.find((r) => r.system === "current" && r.dataset === "holdout" && r.provider !== "oracle");
+  const acc = heldOut?.summary.data_answer_accuracy;
+
+  async function submit(question: string) {
+    const text = question.trim();
+    if (!text || busy) return;
+    setBusy(true);
+    setAskErr(null);
+    const t0 = performance.now();
+    try {
+      const res = await ask(text);
+      setTurns((prev) => [{ id: Date.now(), question: text, res, ms: performance.now() - t0 }, ...prev].slice(0, 12));
+      setQ("");
+    } catch (e) {
+      setAskErr(`Could not reach the API (${msg(e)}). Is uvicorn running?`);
+    } finally {
+      setBusy(false);
+    }
   }
 
-  return {
-    signature: `${data.length}-${columns.join("|")}-${floatIds.length}`,
-    headline,
-    highlights,
-    columns,
-    sampleFloat: floatIds[0],
-    dateWindow: {
-      start: earliest ? earliest.toISOString() : null,
-      end: latest ? latest.toISOString() : null,
-    },
-  };
-};
+  function pickFloat(f: FloatPos) {
+    setActive(f.float_id);
+    setQ(`Show temperature and salinity against pressure for the latest profile of float ${f.float_id}`);
+    document.getElementById("ask")?.scrollIntoView();
+    setTimeout(() => input.current?.focus(), 300);
+  }
 
-function App() {
-  const [appData, setAppData] = useState<AppData>({ data: [], sqlQuery: "" });
-  const [isLoading, setIsLoading] = useState(true); // For the initial welcome map
-  const [mode, setMode] = useState<PersonaMode>("guided");
-  const [complexityScore, setComplexityScore] = useState(0);
-  const [recentQueries, setRecentQueries] = useState<string[]>([]);
-  const [showCommandPalette, setShowCommandPalette] = useState(false);
-  const [dataSynopsis, setDataSynopsis] = useState<DataSynopsis | null>(null);
-  const [activeTab, setActiveTab] = useState("analysis");
-  const [expertFilters, setExpertFilters] = useState<ExpertFilters>({ focusMetric: "temperature" });
-  const hasAutoOpenedPaletteRef = useRef(false);
-  const [palettePrefill, setPalettePrefill] = useState<string | null>(null);
-
-  useEffect(() => {
-    const fetchInitialData = async () => {
-      const initialQuestion = "Show me the location of 100 recent floats.";
-      console.log("Fetching initial data for welcome map...");
-      const response = await askAI(initialQuestion);
-
-      if (response && !response.error && Array.isArray(response.result_data) && response.sql_query) {
-        setAppData({ data: response.result_data, sqlQuery: response.sql_query });
-        setDataSynopsis(createDataSynopsis(response.result_data));
-      }
-      setIsLoading(false);
-    };
-
-    fetchInitialData();
-  }, []);
-
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      const key = event.key?.toLowerCase();
-      if ((event.ctrlKey || event.metaKey) && key === "k") {
-        event.preventDefault();
-        setShowCommandPalette(true);
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
-
-  useEffect(() => {
-    if (mode === "expert" && complexityScore >= COMPLEXITY_THRESHOLD && !hasAutoOpenedPaletteRef.current) {
-      hasAutoOpenedPaletteRef.current = true;
-      setShowCommandPalette(true);
-    }
-  }, [mode, complexityScore]);
-
-  const oceanMetrics = useMemo(() => {
-    if (!appData.data.length) {
-      return {
-        totalRecords: "Waiting for data",
-        uniqueFloats: "—",
-        lastObservation: "—",
-      };
-    }
-
-    const totalRecords = appData.data.length.toLocaleString();
-    const uniqueFloats = new Set(
-      appData.data
-        .map((row) => row.float_id)
-        .filter((id) => id !== undefined && id !== null)
-    ).size;
-
-    const mostRecentDate = appData.data
-      .map((row) => row.profile_date || row.date || row.observation_date)
-      .map((value) => {
-        const parsed = value ? new Date(value) : null;
-        return parsed && !Number.isNaN(parsed.getTime()) ? parsed : null;
-      })
-      .filter((date): date is Date => Boolean(date))
-      .sort((a, b) => b.getTime() - a.getTime())[0];
-
-    return {
-      totalRecords,
-      uniqueFloats: uniqueFloats ? uniqueFloats.toLocaleString() : "—",
-      lastObservation: mostRecentDate
-        ? mostRecentDate.toLocaleDateString(undefined, {
-            month: "short",
-            day: "numeric",
-            year: "numeric",
-          })
-        : "—",
-    };
-  }, [appData.data]);
-
-  const handleDataReceived = (data: Record<string, any>[], sqlQuery: string) => {
-    setAppData({ data, sqlQuery });
-    setDataSynopsis(createDataSynopsis(data));
-    setActiveTab("analysis");
-    if (data.length) {
-      setIsLoading(false);
-    }
-  };
-
-  const handleModeChange = (nextMode: PersonaMode) => {
-    if (nextMode === "guided") {
-      setMode("guided");
-      setComplexityScore(0);
-      hasAutoOpenedPaletteRef.current = false;
-      setExpertFilters({ focusMetric: "temperature" });
-    } else {
-      setMode("expert");
-    }
-  };
-
-  const handleComplexitySignal = (delta: number, query: string) => {
-    if (query && query.trim()) {
-      setRecentQueries((prev) => {
-        const next = [query.trim(), ...prev.filter((entry) => entry !== query.trim())];
-        return next.slice(0, 8);
-      });
-    }
-
-    setComplexityScore((prev) => {
-      const next = Math.max(0, prev + delta);
-      if (mode === "guided" && next >= COMPLEXITY_THRESHOLD) {
-        setMode("expert");
-      }
-      return next;
-    });
-  };
-
-  const handleCommandAction = (action: string, payload?: string) => {
-    switch (action) {
-      case "switch-guided":
-        handleModeChange("guided");
-        break;
-      case "switch-expert":
-        setMode("expert");
-        break;
-      case "open-analysis":
-        setActiveTab("analysis");
-        break;
-      case "open-map":
-        setActiveTab("map");
-        break;
-      case "open-profiles":
-        setActiveTab("profiles");
-        break;
-      case "open-sql":
-        setActiveTab("sql");
-        break;
-      case "focus-temperature":
-      case "focus-salinity":
-      case "focus-pressure":
-      case "focus-oxygen":
-      case "focus-density":
-        setExpertFilters((prev) => ({
-          ...prev,
-          focusMetric: (payload as ExpertFilters["focusMetric"]) || "temperature",
-        }));
-        break;
-      case "clear-filters":
-        setExpertFilters({ focusMetric: "temperature" });
-        break;
-      case "prefill-query":
-        if (payload) {
-          setPalettePrefill(payload);
-        }
-        break;
-      default:
-        break;
-    }
-
-    setShowCommandPalette(false);
-  };
-
-  const handlePrefillConsumed = useCallback(() => {
-    setPalettePrefill(null);
-  }, []);
+  const status = apiDown ? (
+    <span className="status"><i className="dot bad" /> API offline</span>
+  ) : health ? (
+    <span className="status" title={`health check ${health.ms} ms`}>
+      <i className={`dot ${health.database ? "ok" : "bad"}`} />
+      {health.database ? "database" : "database down"} · {health.llm_model}
+    </span>
+  ) : (
+    <span className="status"><i className="dot" /> connecting</span>
+  );
 
   return (
-    <ThemeProvider defaultTheme="light" storageKey="vite-ui-theme">
-      <div className="relative min-h-screen w-full overflow-hidden bg-control-room text-slate-900 transition-colors duration-500 dark:text-slate-100">
-        <div className="pointer-events-none absolute inset-0 ambient-veils opacity-60" />
-        <div className="pointer-events-none absolute inset-0 grid-overlay opacity-20" />
-        <div className="pointer-events-none absolute -top-56 -left-40 h-[420px] w-[420px] rounded-full gradient-ring blur-3xl opacity-40" />
-        <div className="pointer-events-none absolute -bottom-64 right-[-20%] h-[520px] w-[520px] rounded-full gradient-ring blur-3xl opacity-30" />
+    <>
+      <nav className="nav">
+        <a className="brand" href="#top"><Seal /> FloatChat</a>
+        <div className="navlinks">
+          <a href="#ask">Ask</a>
+          <a href="#evals">Evals</a>
+          <a href="#how">How it works</a>
+        </div>
+        {status}
+      </nav>
 
-        <main className="relative z-10 flex min-h-screen flex-col">
-          <header className="w-full px-6 pt-14 pb-10 lg:px-10">
-            <div className="flex flex-col gap-[32px] lg:flex-row lg:items-end lg:justify-between">
-              <div className="space-y-[24px]">
-                <div className="inline-flex items-center gap-4 rounded-full bg-white/70 px-6 py-2 shadow-sm backdrop-blur-md dark:bg-white/10">
-                  <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 shadow-[0_0_12px_rgba(16,185,129,0.6)]" />
-                  <span className="text-[0.65rem] font-semibold uppercase tracking-[0.5em] text-slate-600 dark:text-slate-200">Mission Status</span>
-                  <span className="text-xs font-medium text-slate-500 dark:text-slate-200">Operational</span>
-                </div>
-                <div className="space-y-2">
-                  <h1 className="text-4xl font-semibold leading-tight md:text-5xl">FloatChat Command Deck</h1>
-                  <p className="max-w-2xl text-base text-subtle md:text-lg">
-                    A focused workspace for guiding autonomous ocean missions. Question the ARGO archive, direct the analysis, and watch the main viewscreen respond in real time.
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-3 self-start rounded-full bg-white/70 px-4 py-2 shadow-sm backdrop-blur lg:self-auto dark:bg-white/10">
-                <ThemeToggle />
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setShowCommandPalette(true)}
-                  className="inline-flex items-center gap-2 rounded-xl border-white/40 bg-white/85 px-3 py-2 text-[0.65rem] font-semibold uppercase tracking-[0.28em] text-slate-600 shadow-sm transition hover:-translate-y-0.5 hover:bg-white dark:border-white/10 dark:bg-white/10 dark:text-slate-200"
-                >
-                  <Command className="h-3 w-3" />
-                  Open Palette ⌘K
-                </Button>
-              </div>
+      <main id="top" className="wrap">
+        <header className="hero">
+          <div>
+            <p className="eyebrow-deva rise">
+              <span className="deva">समुद्रमन्थन</span><em>samudra-manthana</em><span>· churning the ocean</span>
+            </p>
+            <h1 className="rise rise-2">Ask the ocean. Read the rows.</h1>
+            <p className="tagline rise rise-2">Plain-English questions over ARGO float profiles, answered with one read-only SQL query.</p>
+            <p className="lede rise rise-3">
+              Each question becomes a single SELECT, checked by a SQL guard and run in a read-only transaction. You see the
+              answer, the rows and the exact query. Nothing here is a mock-up: every figure on this page comes from the
+              database or from a committed eval run.
+            </p>
+            <div className="actions rise rise-3">
+              <a className="btn btn-primary" href="#ask">Ask a question</a>
+              <a className="btn btn-gilt" href="#evals">See the evals</a>
             </div>
-
-            <div className="mt-10 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-              <StatCard
-                icon={Database}
-                label="Records processed"
-                value={oceanMetrics.totalRecords}
-                helper="Latest pipeline output"
-              />
-              <StatCard
-                icon={Compass}
-                label="Active float signatures"
-                value={oceanMetrics.uniqueFloats}
-                helper="Distinct IDs in scope"
-              />
-              <StatCard
-                icon={CalendarDays}
-                label="Latest observation"
-                value={oceanMetrics.lastObservation}
-                helper="Timestamp auto-synced"
-              />
+            <div className="stats rise rise-4">
+              <div className="stat"><b>{facts ? facts.floats : "—"}</b><span>floats</span></div>
+              <div className="stat"><b>{facts ? facts.profiles.toLocaleString() : "—"}</b><span>profiles</span></div>
+              <div className="stat"><b>{facts ? facts.readings.toLocaleString() : "—"}</b><span>QC'd readings</span></div>
+              <div className="stat"><b>{acc ? `${acc.passed}/${acc.n}` : "—"}</b><span>held-out answers right</span></div>
             </div>
-          </header>
+          </div>
+          <figure className="map-figure rise rise-3">
+            <FloatMap
+              floats={floats}
+              activeId={active}
+              onPick={pickFloat}
+              label={`Map of the last known position of ${floats.length} ARGO floats`}
+            />
+            <figcaption>
+              {floats.length
+                ? `Last known position of each of the ${floats.length} floats${facts ? `, ${facts.first_date?.slice(0, 4)} to ${facts.last_date?.slice(0, 4)}` : ""}. Select one to ask about it.`
+                : apiDown ? "Start the API to see the floats." : "Loading float positions…"}
+            </figcaption>
+          </figure>
+        </header>
 
-          <section className="flex w-full flex-1 flex-col px-6 pb-16 lg:px-10 min-h-0">
-            <div className="grid flex-1 min-h-0 gap-8 pb-6 lg:grid-cols-[500px,minmax(0,1fr)] xl:grid-cols-[540px,minmax(0,1fr)] 2xl:grid-cols-[560px,minmax(0,1fr)]">
-              <div className="mission-panel flex h-full min-h-0 flex-col p-6">
-                <div className="pointer-events-none absolute inset-0 rounded-[32px] border-y border-white/10 dark:border-white/5" />
-                <div className="relative z-10 flex h-full flex-col">
-                  <ChatInterface
-                    onDataReceived={handleDataReceived}
-                    onComplexitySignal={handleComplexitySignal}
-                    dataSummary={dataSynopsis}
-                    palettePrefill={palettePrefill}
-                    onPrefillConsumed={handlePrefillConsumed}
-                  />
-                </div>
-              </div>
-
-              <div className="viewscreen-shell flex min-h-[520px] flex-1 flex-col p-8">
-                <div className="relative z-10 flex h-full min-h-0 flex-col">
-                  {isLoading ? (
-                    <div className="flex flex-1 flex-col justify-center gap-6">
-                      <LoadingPanel />
-                    </div>
-                  ) : (
-                    <DataVisualization
-                      data={appData.data}
-                      sqlQuery={appData.sqlQuery}
-                      mode={mode}
-                      synopsis={dataSynopsis}
-                      filters={expertFilters}
-                      onFiltersChange={setExpertFilters}
-                      activeTab={activeTab}
-                      onTabChange={setActiveTab}
-                    />
-                  )}
-                </div>
-              </div>
+        <section id="ask">
+          <p className="section-eyebrow"><span className="deva">प्रश्न</span>praśna · the question</p>
+          <h2>Ask about the floats</h2>
+          <p className="section-lede">
+            Depths are in decibars (about a metre each). Questions outside this dataset are declined, and anything that
+            would change the data is refused before it reaches the database.
+          </p>
+          <div className="panel">
+            <form className="ask-form" onSubmit={(e) => { e.preventDefault(); submit(q); }}>
+              <input
+                ref={input}
+                className="input"
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                placeholder="e.g. Average surface salinity in the Arabian Sea during 2024"
+                maxLength={500}
+                aria-label="Your question"
+              />
+              <button className="btn btn-primary" style={{ height: 48 }} disabled={busy || !q.trim()}>
+                {busy ? <><span className="spin" /> Asking</> : "Ask"}
+              </button>
+            </form>
+            <div className="examples">
+              {EXAMPLES.map((e) => (
+                <button key={e} type="button" className="chip" onClick={() => { setQ(e); submit(e); }} disabled={busy}>{e}</button>
+              ))}
             </div>
-          </section>
-        </main>
-        <CommandPalette
-          open={showCommandPalette}
-          onOpenChange={setShowCommandPalette}
-          mode={mode}
-          onAction={handleCommandAction}
-          recentQueries={recentQueries}
-          filters={expertFilters}
-          activeTab={activeTab}
-        />
-      </div>
-    </ThemeProvider>
+          </div>
+          <div className="ask-grid" style={{ marginTop: 20 }} aria-live="polite">
+            {askErr && <p className="error">{askErr}</p>}
+            {busy && <p className="thinking"><span className="spin" /> Writing and checking the query…</p>}
+            {turns.map((t) => <Result key={t.id} question={t.question} res={t.res} ms={t.ms} floats={floats} />)}
+            {!turns.length && !busy && !askErr && <p className="muted">No questions asked yet in this session.</p>}
+          </div>
+        </section>
+
+        <section id="evals">
+          <p className="section-eyebrow"><span className="deva">परीक्षा</span>parīkṣā · the test</p>
+          <h2>Measured, not claimed</h2>
+          <p className="section-lede">
+            Read live from the committed result files in <code>evals/results/</code>. Re-run them with
+            {" "}<code>python -m evals.run</code>.
+          </p>
+          <Evals runs={runs} error={evalErr} />
+        </section>
+
+        <section id="how">
+          <p className="section-eyebrow">How it works</p>
+          <h2>Four steps, one model call</h2>
+          <div className="notes notes-4">
+            <div className="panel"><h3>Load</h3><p>Core ARGO NetCDF profiles, primary profile only, QC flags 1 and 2, adjusted values where the float has them.</p></div>
+            <div className="panel"><h3>Ask</h3><p>One structured call returns the intent, the SQL and a reply, with the real schema and data coverage in the prompt.</p></div>
+            <div className="panel"><h3>Guard</h3><p>The SQL must parse as one SELECT on allowed tables. Writes and system functions are refused; a LIMIT is added.</p></div>
+            <div className="panel"><h3>Run</h3><p>Executed in a read-only transaction with a statement timeout. Rows, SQL and timings come back to this page.</p></div>
+          </div>
+        </section>
+      </main>
+
+      <footer>
+        <span><span className="deva">समुद्र</span> · FloatChat. ARGO data from the Argo Global Data Assembly Centres. Land outlines: Natural Earth.</span>
+        <span>Built for SIH 2025, rebuilt December 2026.</span>
+      </footer>
+    </>
   );
 }
-
-interface StatCardProps {
-  icon: LucideIcon;
-  label: string;
-  value: string;
-  helper: string;
-}
-
-const StatCard = ({ icon: Icon, label, value, helper }: StatCardProps) => (
-  <div className="glass-panel relative flex items-center gap-6 rounded-2xl border border-white/30 px-6 py-4">
-    <div className="relative flex h-12 w-12 items-center justify-center overflow-hidden rounded-xl bg-gradient-ocean text-white shadow-lg shadow-sky-500/30">
-      <Icon className="h-6 w-6" />
-      <div className="pointer-events-none absolute inset-0 bg-white/35 mix-blend-overlay" />
-    </div>
-    <div>
-      <p className="text-xs font-semibold uppercase tracking-[0.3em] text-slate-500 dark:text-slate-300">
-        {label}
-      </p>
-      <p className="mt-1 text-2xl font-semibold text-slate-900 dark:text-white">{value}</p>
-      <p className="text-xs text-slate-500 dark:text-slate-300">{helper}</p>
-    </div>
-  </div>
-);
-
-const LoadingPanel = () => (
-  <div className="grid gap-6">
-    <div className="space-y-4">
-      <div className="h-4 w-40 rounded-full bg-white/70 shadow-inner shadow-slate-200/40 dark:bg-white/10" />
-      <div className="h-6 w-64 rounded-full bg-white/80 shadow-inner shadow-slate-200/40 dark:bg-white/10" />
-    </div>
-    <div className="grid gap-4 sm:grid-cols-2">
-      <div className="h-28 rounded-2xl border border-white/30 bg-white/75 shadow-[0_25px_45px_-35px_rgba(15,23,42,0.5)] backdrop-blur-md dark:border-white/10 dark:bg-white/[0.05]" />
-      <div className="h-28 rounded-2xl border border-white/30 bg-white/75 shadow-[0_25px_45px_-35px_rgba(15,23,42,0.5)] backdrop-blur-md dark:border-white/10 dark:bg-white/[0.05]" />
-    </div>
-    <div className="h-64 rounded-[32px] border border-white/30 bg-white/70 shadow-[0_35px_70px_-45px_rgba(15,23,42,0.5)] backdrop-blur-xl dark:border-white/10 dark:bg-white/[0.05]" />
-  </div>
-);
-
-export default App;
