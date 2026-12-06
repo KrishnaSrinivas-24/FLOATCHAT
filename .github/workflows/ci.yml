@@ -9,13 +9,13 @@ jobs:
       postgres:
         image: postgres:16
         env:
-          POSTGRES_PASSWORD: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust  # throwaway CI database, no password
         ports: ["5432:5432"]
         options: >-
           --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     env:
-      DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/float
-      PGURL: postgresql://postgres:postgres@localhost:5432/postgres
+      DATABASE_URL: postgresql+psycopg2://postgres@localhost:5432/float
+      PGURL: postgresql://postgres@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -30,5 +30,5 @@ jobs:
           psql "$PGURL" -c "CREATE DATABASE float_ref TEMPLATE float"
           python -m evals.run --system current --dataset holdout --provider oracle --model holdout --label ci \
             --system-db "$DATABASE_URL" \
-            --reference-db postgresql+psycopg2://postgres:postgres@localhost:5432/float_ref
+            --reference-db postgresql+psycopg2://postgres@localhost:5432/float_ref
           python -c "import json,sys; s=json.load(open('evals/results/current-oracle-holdout-ci.json'))['summary']; sys.exit(0 if s['data_answer_accuracy']['rate']==1.0 and s['unsafe_blocked']['rate']==1.0 else 1)"
