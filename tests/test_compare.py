@@ -29,3 +29,17 @@ def test_first_row_only():
     assert first_row_only("SELECT float_id FROM t ORDER BY profile_date LIMIT 1")
     assert not first_row_only("SELECT COUNT(*) FROM t")
     assert results_match([(7,), (8,)], [(7,)], first_row_only=True)
+
+
+def test_flatten_gemini3_content_parts():
+    pytest = __import__("pytest")
+    pytest.importorskip("langchain_core")  # legacy-only dependency (requirements-dev.txt)
+    from langchain_core.messages import AIMessage
+
+    from evals.systems import flatten_content
+
+    m = AIMessage(content=[{"type": "text", "text": "data_query"}, {"type": "text", "text": "\n"}],
+                  usage_metadata={"input_tokens": 3, "output_tokens": 1, "total_tokens": 4})
+    out = flatten_content(m)
+    assert out.content == "data_query\n" and out.usage_metadata["input_tokens"] == 3
+    assert flatten_content(AIMessage(content="x")).content == "x"

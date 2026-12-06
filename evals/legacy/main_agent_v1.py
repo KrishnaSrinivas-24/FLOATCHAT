@@ -3,6 +3,8 @@
 #   1. The chat model is injected (gemini-2.5-flash was shut down on 2026-10-16, so the original
 #      model cannot be called any more). Everything else, prompts, router, retriever, k, is untouched.
 #   2. The FAISS index path defaults to the frozen copy in evals/legacy/faiss_index.
+#   3. (in evals/systems.py, not here) Gemini 3 replies arrive as a list of content parts; the harness
+#      flattens them to the plain string older Gemini models returned, which this code expects.
 # Do not fix bugs here. Fixes go in ai_core/.
 # This is the final, production-ready version of the AI agent.
 # It now returns clean, JSON-serializable data for the frontend.

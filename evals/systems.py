@@ -25,12 +25,33 @@ class Answer:
     extra: Dict[str, Any] = field(default_factory=dict)
 
 
+def _text_of(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(p if isinstance(p, str) else str(p.get("text", "")) if isinstance(p, dict) else "" for p in content)
+    return str(content)
+
+
+def flatten_content(message: Any) -> Any:
+    """AIMessage with list content -> same message with string content (usage metadata kept)."""
+    from langchain_core.messages import AIMessage
+
+    if isinstance(message, AIMessage) and not isinstance(message.content, str):
+        return AIMessage(content=_text_of(message.content), usage_metadata=message.usage_metadata,
+                         response_metadata=message.response_metadata, id=message.id)
+    return message
+
+
 def make_chat_model(provider: str, model: str) -> Callable[[], Any]:
     """Factory for a LangChain chat model, used by the legacy pipeline."""
     if provider == "gemini":
+        from langchain_core.runnables import RunnableLambda
         from langchain_google_genai import ChatGoogleGenerativeAI
 
-        return lambda: ChatGoogleGenerativeAI(model=model, temperature=0.1, timeout=60, max_retries=1)
+        # Gemini 3 models return message content as a list of parts; the 2025 code calls .strip() on
+        # it. Flatten to the plain string that gemini-2.5-flash used to return (EVAL CHANGE 3).
+        return lambda: ChatGoogleGenerativeAI(model=model, temperature=0.1, timeout=60, max_retries=1) | RunnableLambda(flatten_content)
     if provider == "ollama":
         from langchain_ollama import ChatOllama
 
