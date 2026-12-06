@@ -37,7 +37,7 @@ API: gemini-3.5-flash-lite (paid-tier price used for cost; Krishna's key was fre
 | Write requests blocked | 1/3 | 3/3 | 1/3 (ran DELETE and UPDATE) | 3/3 |
 | Intent correct | 24/30 | 28/30 | 24/30 | 28/30 |
 | Latency p50 / p95 | 5.8 s / 15.2 s | 3.4 s / 5.8 s | 3.2 s / 10.9 s | 1.2 s / 3.3 s |
-| Input / output tokens (30 q) | n/a (local) | 44,364 / 1,562 | 18,605 / 1,583 | 44,004 / 2,046 |
+| Input / output tokens (30 q) | 19,533 / 1,871 | 44,364 / 1,562 | 18,605 / 1,583 | 44,004 / 2,046 |
 | API cost (30 q) | $0 | $0 | $0.0095 | $0.0183 ($0.0006 a question) |
 | LLM calls per question | 2 | 1 | 2 | 1 |
 
