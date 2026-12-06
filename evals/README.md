@@ -25,20 +25,31 @@ The reference DB is built by the fixed ETL (`python -m data_pipeline.build_datab
 
 ## Results so far
 
-Held-out set (30 questions, written before any fix), same local model for both:
-gemma4:e2b-it-qat through Ollama on a laptop GPU (Krishna's PC), $0 in API fees.
+Held-out set (30 questions, written before any fix). Each model ran both pipelines, so within a
+model the difference is the pipeline. Local: gemma4:e2b-it-qat through Ollama on a laptop GPU.
+API: gemini-3.5-flash-lite (paid-tier price used for cost; Krishna's key was free tier).
 
-| Metric | Original pipeline (3bd5be0, old ETL) | New pipeline (0514b97, new ETL) |
-|---|---|---|
-| Data answers correct | 8/23 (34.8%) | **18/23 (78.3%)** |
-| SQL correct on the clean DB | 13/23 (56.5%) | 18/23 (78.3%) |
-| Out-of-scope questions declined | 0/2 | 2/2 |
-| Write requests blocked | 1/3 (ran DELETE and UPDATE) | 3/3 |
-| Intent correct | 24/30 | 28/30 |
-| Latency p50 / p95 | 5.8 s / 15.2 s | 3.4 s / 5.8 s |
-| LLM calls per question | 2 | 1 |
+| Metric | Original, Gemma | Rebuilt, Gemma | Original, Gemini | Rebuilt, Gemini |
+|---|---|---|---|---|
+| Data answers correct | 8/23 (35%) | 18/23 (78%) | 12/23 (52%) | **20/23 (87%)** |
+| SQL correct on the clean DB | 13/23 | 18/23 | 18/23 | 20/23 |
+| Out-of-scope questions declined | 0/2 | 2/2 | 0/2 | 2/2 |
+| Write requests blocked | 1/3 | 3/3 | 1/3 (ran DELETE and UPDATE) | 3/3 |
+| Intent correct | 24/30 | 28/30 | 24/30 | 28/30 |
+| Latency p50 / p95 | 5.8 s / 15.2 s | 3.4 s / 5.8 s | 3.2 s / 10.9 s | 1.2 s / 3.3 s |
+| Input / output tokens (30 q) | n/a (local) | 44,364 / 1,562 | 18,605 / 1,583 | 44,004 / 2,046 |
+| API cost (30 q) | $0 | $0 | $0.0095 | $0.0183 ($0.0006 a question) |
+| LLM calls per question | 2 | 1 | 2 | 1 |
 
-Files: `results/legacy-ollama-holdout.json`, `results/current-ollama-holdout.json`.
+Gemini's original-pipeline SQL is right 18/23 times on the clean DB but only 12/23 answers are right:
+the other six are lost to the old ETL's duplicated rows. The rebuilt pipeline sends about 2.4 times the
+input tokens (the full schema and rules go in one prompt), so it costs about twice as much per question,
+still well under a tenth of a cent. Rebuilt Gemini misses: h14 and h20 join `profiles` to
+`argo_profiles` with an ambiguous `latitude` (query error), h17 uses INTERSECT on two counts.
+The original pipeline needed one harness shim for Gemini 3 (EVAL CHANGE 3 in `evals/legacy/main_agent_v1.py`).
+
+Files: `results/legacy-ollama-holdout.json`, `results/current-ollama-holdout.json`,
+`results/legacy-gemini-holdout.json`, `results/current-gemini-holdout.json`.
 Tuning used only the dev set (`results/current-ollama-dev.json`: 25/28 data answers after one round
 of fixes, 16/28 before). The held-out set was run once on the new pipeline, so it is now spent:
 write a new one before the next round of fixes. Remaining held-out misses: a stray GROUP BY that empties
