@@ -6,7 +6,7 @@ import Result from "./components/Result";
 import Evals from "./components/Evals";
 
 const EXAMPLES = [
-  "Which floats were active in the Bay of Bengal in 2025?",
+  "Which floats were in the Bay of Bengal (5 to 22 N, 80 to 95 E) in 2025?",
   "Show temperature and salinity against pressure for the latest profile of float 2902273",
   "How many profiles were recorded each year?",
   "Which float went furthest south?",

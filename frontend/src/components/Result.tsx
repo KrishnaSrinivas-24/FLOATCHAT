@@ -10,9 +10,15 @@ const INTENT_LABEL: Record<string, string> = {
   error: "error",
 };
 
-function cell(v: unknown): string {
+// Identifiers and years must not get thousands separators (2902273, not 2,902,273).
+const RAW_INT = /(^|_)(id|year|yr|cycle|cycle_number)$/i;
+
+function cell(v: unknown, column: string): string {
   if (v === null || v === undefined) return "—";
-  if (typeof v === "number") return Number.isInteger(v) ? v.toLocaleString() : v.toFixed(3);
+  if (typeof v === "number") {
+    if (!Number.isInteger(v)) return v.toFixed(3);
+    return RAW_INT.test(column) ? String(v) : v.toLocaleString();
+  }
   const s = String(v);
   return /^\d{4}-\d\d-\d\dT00:00:00$/.test(s) ? s.slice(0, 10) : s.replace("T", " ");
 }
@@ -85,7 +91,7 @@ export default function Result({ question, res, ms, floats }: Props) {
                   <thead><tr>{columns.map((c, i) => <th key={c + i}>{c}</th>)}</tr></thead>
                   <tbody>
                     {rows.slice(0, 200).map((r, i) => (
-                      <tr key={i}>{columns.map((c, j) => <td key={j}>{cell(r[c])}</td>)}</tr>
+                      <tr key={i}>{columns.map((c, j) => <td key={j}>{cell(r[c], c)}</td>)}</tr>
                     ))}
                   </tbody>
                 </table>

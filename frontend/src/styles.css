@@ -15,6 +15,8 @@
   --gutter: clamp(16px, 3.2vw, 56px); --nav-h: 60px; --max: 1240px;
 }
 * { box-sizing: border-box; }
+html { color-scheme: dark; }
+* { scrollbar-color: var(--surface-3) transparent; scrollbar-width: thin; }
 html { scroll-behavior: smooth; scroll-padding-top: calc(var(--nav-h) + 12px); }
 body {
   margin: 0; min-height: 100vh;
